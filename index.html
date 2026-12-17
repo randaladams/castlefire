@@ -22,7 +22,10 @@ var GRAVITY=300;          // pull on the cannonball
 var SPEED=8.3;            // launch speed per point of power
 var WIND_PUSH=4;          // sideways push per point of wind
 var WIND_MAX=10;
-var BLAST=46;             // crater size
+var BLAST=56;             // crater size when a shot digs into the mountain
+var BREAK=62;             // how far a hit knocks out castle blocks
+var LIMIT=76;             // a castle falls at this % damage
+var GAMES=2;              // games needed to win the match
 var DIFF=[                // CPU aim error: first shots, and how fast it learns
   {name:"Easy",  err:16,  learn:0.90, min:7},
   {name:"Normal",err:10,  learn:0.82, min:3.8},
@@ -37,7 +40,7 @@ var bg=document.createElement("canvas"),b=bg.getContext("2d");
 
 var state="load",prev="",t=0,stateT=0,turn=0,round=0,wind=0,land=[],seed=1;
 var sides=[],ball=null,parts=[],trail=[],lastTrail=null,shake=0,msg="",msgT=0,winner=-1,cpuPlan=null,shots=0,flash=null;
-var menu=0,pauseSel=0,diff=1,sound=true,wins=[0,0];
+var menu=0,pauseSel=0,diff=1,sound=true,wins=[0,0],score=[0,0],gameNo=1,starter=0,matchOver=false;
 var held={},holdT=0,holdN=0;
 var clouds=[{x:250,y:205,s:1},{x:760,y:212,s:1.15},{x:1080,y:250,s:.8}];
 
@@ -79,13 +82,46 @@ function makeLand(){
     land.push(GY-Math.max(0,e));
   }
 }
-function castle(x,dir,name,col){return {x:x,dir:dir,name:name,col:col,hp:100,show:100,ang:45,pow:60,marks:[],hurt:0};}
-// castle shape, same as the drawing: wide base, narrow tower, cannon on top
-var BW=78,BH=62,TW=42,TH=84;
-function cannonPos(s){return {x:s.x,y:GY-BH-TH-16};}
+// A castle is a stack of blocks: wide base, narrow tower, cannon on top.
+var CW=19.5,CH=15.5,FULL=54;
+function castle(x,dir,name,col,shades){
+  var a=[],c,q,s={x:x,dir:dir,name:name,col:col,shades:shades,blocks:a,show:0,ang:45,pow:60,moving:false,down:false};
+  function add(c,q){a.push({c:c,r:q,y:q*CH,vy:0,fell:0,crack:0,k:Math.floor(Math.random()*3),j:[rnd(-1,1),rnd(-1,1),rnd(-1,1),rnd(-1,1)],win:(c===2||c===5)&&q===6,door:(c===3||c===4)&&q<2});}
+  for(c=0;c<8;c++)for(q=0;q<4;q++)add(c,q);
+  for(c=2;c<6;c++)for(q=4;q<9;q++)add(c,q);
+  add(2,9);add(5,9);return s;
+}
+function damage(s){return s.down?100:Math.round((FULL-s.blocks.length)/FULL*100);}
+function colTop(s,c){var h=0,i,q;for(i=0;i<s.blocks.length;i++){q=s.blocks[i];if(q.c===c&&q.y+CH>h)h=q.y+CH;}return h;}
+function cannonPos(s){return {x:s.x,y:GY-Math.max(colTop(s,3),colTop(s,4))-16};}
+function debris(x,y,col,n){for(var i=0;i<(n||1)&&parts.length<90;i++)parts.push({x:x,y:y,vx:rnd(-170,170),vy:rnd(-280,-40),r:rnd(5,9),life:rnd(.8,1.5),max:1.5,c:col,k:1,a:rnd(0,6)});}
+function breakBlocks(s,x,y,must){ // knock out blocks near the blast, crack the ones just outside it
+  var keep=[],near=null,nd=1e9,i,q,d,n=s.blocks.length;
+  for(i=0;i<n;i++){q=s.blocks[i];d=Math.sqrt(Math.pow(s.x+(q.c-3.5)*CW-x,2)+Math.pow(GY-q.y-CH/2-y,2));
+    if(d<nd){nd=d;near=q;}
+    if(d<BREAK+(q.crack?9:0)){debris(s.x+(q.c-3.5)*CW,GY-q.y-CH/2,s.shades[q.k]);continue;}
+    if(d<BREAK+17)q.crack=1;keep.push(q);}
+  if(must&&keep.length===n&&near)keep.splice(keep.indexOf(near),1);
+  s.blocks=keep;if(keep.length<n)settle(s);return n-keep.length;
+}
+function settle(s){ // blocks with nothing under them drop
+  var c,i,col;for(c=0;c<8;c++){col=s.blocks.filter(function(q){return q.c===c;}).sort(function(a,z){return a.r-z.r;});
+    for(i=0;i<col.length;i++)if(col[i].r!==i){col[i].fell+=col[i].r-i;col[i].r=i;s.moving=true;}}
+}
+function dropBlocks(s,dt){
+  var busy=false,lost=false,i,q;
+  for(i=s.blocks.length-1;i>=0;i--){q=s.blocks[i];if(q.y>q.r*CH){q.vy+=800*dt;q.y-=q.vy*dt;
+    if(q.y<=q.r*CH){q.y=q.r*CH;q.vy=0;if(Math.random()<.12+q.fell*.06){debris(s.x+(q.c-3.5)*CW,GY-q.y-CH/2,s.shades[q.k]);s.blocks.splice(i,1);lost=true;}else q.crack=1;q.fell=0;}
+    else busy=true;}}
+  if(lost){settle(s);noise(.15,.15,600);busy=true;}
+  if(!busy){s.moving=false;paintStatic();}
+}
+function collapse(s){var i,q;for(i=0;i<s.blocks.length;i++){q=s.blocks[i];debris(s.x+(q.c-3.5)*CW,GY-q.y-CH/2,s.shades[q.k],2);}s.blocks=[];s.down=true;s.moving=false;shake=16;sBoom(true);paintStatic();}
+function newMatch(){score=[0,0];gameNo=1;starter=0;matchOver=false;newGame();}
 function newGame(){
-  makeLand();sides=[castle(185,1,"YOU",BLUE),castle(1095,-1,"CPU",RED)];
-  turn=0;round=0;shots=0;winner=-1;trail=[];lastTrail=null;parts=[];ball=null;newWind();paintStatic();
+  makeLand();
+  sides=[castle(185,1,"YOU",BLUE,["#c3c9d6","#b9c0cf","#ccd1db"]),castle(1095,-1,"CPU",RED,["#e6c3b6","#dfb7a9","#ecccc0"])];
+  turn=starter;round=0;shots=0;winner=-1;trail=[];lastTrail=null;parts=[];ball=null;flash=null;newWind();paintStatic();
 }
 function newWind(){var w;do{w=Math.round(rnd(-WIND_MAX,WIND_MAX));}while(w===wind);wind=w;}
 
@@ -96,16 +132,14 @@ function launch(s,ang,pow){
 }
 function step(o,dt){o.vx+=wind*WIND_PUSH*dt;o.vy+=GRAVITY*dt;o.x+=o.vx*dt;o.y+=o.vy*dt;o.age+=dt;}
 function hitCastle(o){
-  for(var i=0;i<2;i++){var s=sides[i];if(s===o.own&&o.age<.35)continue;
-    var dx=Math.abs(o.x-s.x),r=6;
-    if(dx<TW+r&&o.y>GY-BH-TH-12-r&&o.y<GY-BH)return {s:s,top:true};
-    if(dx<BW+r&&o.y>GY-BH-r&&o.y<GY+10)return {s:s,top:false};
-    var c=cannonPos(s);if(Math.abs(o.x-c.x)<20&&Math.abs(o.y-c.y)<20)return {s:s,top:true};
+  for(var i=0;i<2;i++){var s=sides[i];if(s.down||(s===o.own&&o.age<.35)||Math.abs(o.x-s.x)>CW*4+7)continue;
+    for(var n=0;n<s.blocks.length;n++){var q=s.blocks[n],x=s.x+(q.c-4)*CW,y=GY-q.y-CH;if(o.x>x-6&&o.x<x+CW+6&&o.y>y-6&&o.y<y+CH+6)return s;}
+    var c=cannonPos(s);if(Math.abs(o.x-c.x)<20&&Math.abs(o.y-c.y)<20)return s;
   }
   return null;
 }
 function check(o){
-  var h=hitCastle(o);if(h)return {type:"castle",s:h.s,top:h.top};
+  var h=hitCastle(o);if(h)return {type:"castle",s:h};
   if(o.x<-60||o.x>W+60)return o.y>GY||o.age>12||o.x<-600||o.x>W+600?{type:"out"}:(o.vy>0&&o.y>0?{type:"out"}:null);
   var xi=Math.round(clamp(o.x,0,W));
   if(o.y>=land[xi]-3)return {type:"land"};
@@ -113,12 +147,13 @@ function check(o){
 }
 function plan(){
   // try lots of shots in its head, keep the ones that land, then wobble the aim like a person would
-  var me=sides[1],foe=sides[0],good=[],a,p,o,r,best;
+  var me=sides[1],foe=sides[0],good=[],a,p,o,r,best,near=null;
   for(a=40;a<=76;a+=4){best=null;
     for(p=40;p<=100;p+=1){o=launch(me,a,p);r=null;while(!r){step(o,1/50);r=check(o);}
-      if(r.type==="castle"&&r.s===foe){var d=Math.abs(o.x-foe.x);if(!best||d<best.d)best={a:a,p:p,d:d};}}
+      if(r.type==="castle"&&r.s===foe){var d=Math.abs(o.x-foe.x);if(!best||d<best.d)best={a:a,p:p,d:d};}
+      else if(r.type==="land"){var e2=Math.abs(o.x-foe.x);if(!near||e2<near.d)near={a:a,p:p,d:e2};}}
     if(best)good.push(best);}
-  var c=good.length?good[Math.floor(Math.random()*good.length)]:{a:60,p:75},D=DIFF[diff];
+  var c=good.length?good[Math.floor(Math.random()*good.length)]:near||{a:60,p:75},D=DIFF[diff];
   var e=Math.max(D.min,D.err*Math.pow(D.learn,round));
   return {a:clamp(Math.round(c.a+gauss()*e*.3),10,85),p:clamp(Math.round(c.p+gauss()*e),20,100)};
 }
@@ -126,6 +161,7 @@ function plan(){
 /* ---------- turn flow ---------- */
 function go(s){state=s;stateT=0;}
 function say(m){msg=m;msgT=1.6;}
+function startGame(){holdN=0;startTurn();say("Game "+gameNo+": "+(turn===0?"you shoot first":"CPU shoots first"));msgT=2.2;}
 function startTurn(){
   if(turn===0){go("aim");say("Your turn");}
   else{cpuPlan=plan();go("cpu");say("CPU's turn");}
@@ -135,34 +171,33 @@ function fire(){
   var i;for(i=0;i<10;i++)parts.push({x:ball.x,y:ball.y,vx:ball.vx*.12+rnd(-40,40),vy:ball.vy*.12+rnd(-40,40),r:rnd(6,13),life:.6,max:.6,c:"#b9b4aa",k:0});
 }
 function explode(r){
-  var x=ball.x,y=ball.y,i,s,big=r.type==="castle";
-  flash={x:x,y:y,t:0,r:big?66:48};shake=big?14:7;sBoom(big);
-  for(i=0;i<(big?26:18);i++)parts.push({x:x,y:y,vx:rnd(-190,190),vy:rnd(-300,-30),r:rnd(4,9),life:rnd(.7,1.4),max:1.4,c:big?STONE:(y<GY-6?ROCK:GRASS),k:1,a:rnd(0,6)});
-  for(i=0;i<2;i++){s=sides[i];var dmg=0;
-    if(big&&r.s===s)dmg=r.top?36:28;
-    else{var dx=Math.max(0,Math.abs(x-s.x)-BW),dy=Math.max(0,(GY-BH-TH)-y),d=Math.sqrt(dx*dx+dy*dy);if(d<BLAST+14)dmg=Math.round(16*(1-d/(BLAST+14)));}
-    if(dmg>0){s.hp=Math.max(0,s.hp-dmg);s.hurt=1;s.lastDmg=dmg;
-      s.marks.push({x:clamp(x-s.x,-BW+12,BW-12),y:clamp(y-GY,-BH-TH+8,-10),r:13+dmg*.3});}
-  }
+  var x=ball.x,y=ball.y,i,big=r.type==="castle",lost=[0,0];
+  flash={x:x,y:y,t:0,r:big?66:56};shake=big?14:7;sBoom(big);
+  if(!big)debris(x,y,y<GY-6?ROCK:GRASS,18);
+  for(i=0;i<2;i++)if(!sides[i].down)lost[i]=breakBlocks(sides[i],x,y,big&&r.s===sides[i]);
   if(r.type==="land"){
     for(i=Math.max(0,Math.ceil(x-BLAST));i<=Math.min(W,x+BLAST);i++){
-      if(Math.abs(i-sides[0].x)<BW+8||Math.abs(i-sides[1].x)<BW+8)continue;
+      if(Math.abs(i-sides[0].x)<CW*4+8||Math.abs(i-sides[1].x)<CW*4+8)continue;
       var q=y-8+Math.sqrt(BLAST*BLAST-(i-x)*(i-x))*.8;land[i]=Math.min(Math.max(land[i],q),Math.max(land[i],GY+16));}
   }
-  paintStatic();
+  paintStatic();return lost;
 }
 function endShot(r){
-  if(r.type!=="out")explode(r);
+  var lost=r.type!=="out"?explode(r):[0,0];
   if(turn===0)lastTrail=trail;
   trail=turn===0?[]:trail;ball=null;go("after");
   if(r.type==="out")say("Out of bounds!");
   else if(r.type==="castle")say(r.s===sides[turn]?"Oops! Own castle!":"Direct hit!");
-  else if(sides[0].hurt===1||sides[1].hurt===1)say("Close! Splash damage");
-  else say(land[Math.round(clamp(flash.x,0,W))]<GY-20?"Hit the mountain":"Missed!");
+  else if(lost[0]||lost[1])say("Close! Splash damage");
+  else say(land[Math.round(clamp(flash.x,0,W))]<GY-20?"Dug into the mountain":"Missed!");
 }
+function fallen(){for(var i=0;i<2;i++)if(!sides[i].down&&damage(sides[i])>=LIMIT)return i;return -1;}
 function nextTurn(){
-  var i;for(i=0;i<2;i++)if(sides[i].hp<=0){winner=1-i;wins[winner]++;save();sWin(winner===0);go("over");return;}
-  trail=[];turn=1-turn;if(turn===0){round++;newWind();}startTurn();
+  if(sides[0].down||sides[1].down){
+    winner=sides[0].down?1:0;score[winner]++;starter=1-winner; // loser shoots first next game
+    matchOver=score[winner]>=GAMES;if(matchOver){wins[winner]++;save();}
+    sWin(winner===0);go("over");return;}
+  trail=[];turn=1-turn;if(turn===starter){round++;newWind();}startTurn();
 }
 
 /* ---------- input ---------- */
@@ -178,15 +213,15 @@ function press(k){
   if(state==="title"){
     if(k==="up"){menu=(menu+2)%3;sTick();}
     else if(k==="down"){menu=(menu+1)%3;sTick();}
-    else if(menu===0&&k==="ok"){newGame();startTurn();}
+    else if(menu===0&&k==="ok"){newMatch();startGame();}
     else if(menu===1&&(k==="ok"||k==="right"||k==="left")){diff=(diff+(k==="left"?2:1))%3;sTick();save();}
     else if(menu===2&&(k==="ok"||k==="right"||k==="left")){sound=!sound;sTick();save();}
   }else if(state==="pause"){
     if(k==="up"||k==="down"){pauseSel=1-pauseSel;sTick();}
     else if(k==="back"||(k==="ok"&&pauseSel===0)){state=prev;}
-    else if(k==="ok"){newGame();go("title");}
+    else if(k==="ok"){newMatch();go("title");}
   }else if(state==="over"){
-    if(stateT>1){if(k==="ok"){newGame();startTurn();}else if(k==="back"){newGame();go("title");}}
+    if(stateT>1){if(k==="ok"){if(matchOver)newMatch();else{gameNo++;newGame();}startGame();}else if(k==="back"){newMatch();go("title");}}
   }else if(k==="back"){prev=state;pauseSel=0;state="pause";held={};}
   else if(state==="aim"){
     if(k==="ok")fire();else{adjust(k,1);holdT=0;holdN=0;}
@@ -198,8 +233,8 @@ window.TV={
   back:function(){if(state==="title")return false;press("back");return true;},
   clear:function(){held={};},
   sleep:function(){held={};if(state==="aim"||state==="cpu"||state==="fly"||state==="after"){prev=state;pauseSel=0;state="pause";}},
-  peek:function(){return {state:state,turn:turn,wind:wind,round:round,hp:sides.map(function(s){return s.hp;}),ang:sides[0].ang,pow:sides[0].pow,shots:shots,diff:diff,scale:S,wins:wins};},
-  _t:{plan:plan,launch:launch,step:step,check:check,sides:function(){return sides;},newGame:newGame,newWind:newWind,set:function(o){if("diff" in o)diff=o.diff;if("round" in o)round=o.round;if("wind" in o)wind=o.wind;},tick:function(dt){update(dt);},draw:function(){draw();}}
+  peek:function(){return {state:state,turn:turn,wind:wind,round:round,dmg:sides.map(damage),score:score,game:gameNo,match:matchOver,ang:sides[0].ang,pow:sides[0].pow,shots:shots,diff:diff,scale:S,wins:wins};},
+  _t:{plan:plan,launch:launch,step:step,check:check,sides:function(){return sides;},newGame:newGame,cannonPos:cannonPos,breakBlocks:breakBlocks,damage:damage,drop:function(s){var n=0;while(s.moving&&n++<900)dropBlocks(s,1/60);},newWind:newWind,set:function(o){if("diff" in o)diff=o.diff;if("round" in o)round=o.round;if("wind" in o)wind=o.wind;},tick:function(dt){update(dt);},draw:function(){draw();}}
 };
 window.addEventListener("keydown",function(e){var k=MAP[e.keyCode];if(!k)return;e.preventDefault();if(!e.repeat)window.TV.key(k,1);});
 window.addEventListener("keyup",function(e){var k=MAP[e.keyCode];if(k)window.TV.key(k,0);});
@@ -214,7 +249,7 @@ function update(dt){
   if(state==="pause")return;
   stateT+=dt;if(msgT>0)msgT-=dt;shake=Math.max(0,shake-dt*26);
   if(flash){flash.t+=dt;if(flash.t>.45&&state!=="after")flash=null;}
-  for(i=0;i<sides.length;i++){var s=sides[i];s.show+=(s.hp-s.show)*Math.min(1,dt*5);s.hurt=Math.max(0,s.hurt-dt*.8);}
+  for(i=0;i<sides.length;i++){var s=sides[i];s.show+=(damage(s)-s.show)*Math.min(1,dt*5);if(s.moving)dropBlocks(s,dt);}
   for(i=parts.length-1;i>=0;i--){p=parts[i];p.life-=dt;if(p.life<=0){parts.splice(i,1);continue;}if(p.k)p.vy+=520*dt;else{p.vx*=.95;p.vy*=.95;}p.x+=p.vx*dt;p.y+=p.vy*dt;if(p.k)p.a+=dt*6;}
   if(state==="aim"){
     var k=held.up?"up":held.down?"down":held.left?"left":held.right?"right":null;
@@ -229,7 +264,10 @@ function update(dt){
     flyAcc+=dt*1.15;var h=1/120,r=null;
     while(flyAcc>=h&&!r){flyAcc-=h;step(ball,h);if(!trail.length||Math.abs(ball.x-trail[trail.length-1].x)+Math.abs(ball.y-trail[trail.length-1].y)>17)trail.push({x:ball.x,y:ball.y});r=check(ball);}
     if(r){flyAcc=0;endShot(r);}
-  }else if(state==="after"&&stateT>1.7)nextTurn();
+  }else if(state==="after"&&!sides[0].moving&&!sides[1].moving){
+    var f=fallen();if(f>=0&&!sides[0].down&&!sides[1].down){if(stateT>.7){collapse(sides[f]);say(sides[f].name+(f?"'s castle falls!":"R castle falls!"));stateT=0;}}
+    else if(stateT>1.7)nextTurn();
+  }
 }
 
 /* ---------- drawing: ink on paper ---------- */
@@ -240,33 +278,21 @@ function wob(c,pts,r,close,amp){ // hand-drawn outline
 }
 function ink(c,pts,r,close,w){c.strokeStyle=INK;c.lineJoin=c.lineCap="round";c.lineWidth=w||3;wob(c,pts,r,close);c.stroke();c.lineWidth=1.2;wob(c,pts,r,close,2.4);c.stroke();}
 function poly(c,pts){c.beginPath();for(var i=0;i<pts.length;i++)c[i?"lineTo":"moveTo"](pts[i][0],pts[i][1]);c.closePath();}
-function castlePts(){
-  var top=-BH-TH,p=[[-BW,0],[-BW,-BH],[-TW,-BH],[-TW,top-12]],i,u=TW*2/7;
-  for(i=0;i<7;i++){var y=i%2?top:top-12;if(i)p.push([-TW+u*i,y]);p.push([-TW+u*(i+1),y]);}
-  p.push([TW,-BH],[BW,-BH],[BW,0]);return p;
-}
 function paintCastle(c,s,r){
-  c.save();c.translate(s.x,GY);var i,m;
-  if(s.hp<=0){ // rubble
-    for(i=0;i<26;i++){var w=12+r()*16,x=(r()-.5)*2*BW,yy=-r()*(46*(1-Math.abs(x)/BW*.8));c.save();c.translate(x,yy);c.rotate(r()*3);poly(c,[[-w/2,-w/3],[w/2,-w/3],[w/2,w/3],[-w/2,w/3]]);c.fillStyle=i%3?STONE:s.col;c.fill();c.strokeStyle=INK;c.lineWidth=2.2;c.stroke();c.restore();}
+  var i,q,x,y,n=0;c.save();c.translate(s.x,GY);
+  if(s.down){
+    for(i=0;i<26;i++){var w=12+r()*16,rx=(r()-.5)*150,yy=-r()*(46*(1-Math.abs(rx)/78*.8));c.save();c.translate(rx,yy);c.rotate(r()*3);poly(c,[[-w/2,-w/3],[w/2,-w/3],[w/2,w/3],[-w/2,w/3]]);c.fillStyle=i%4?s.shades[i%3]:s.col;c.fill();c.strokeStyle=INK;c.lineWidth=2.2;c.stroke();c.restore();}
     c.restore();return;
   }
-  var pts=castlePts();
-  // flag pole sits behind the battlements
-  c.strokeStyle=INK;c.lineWidth=3;c.beginPath();c.moveTo(-s.dir*(TW-8),-BH-TH-8);c.lineTo(-s.dir*(TW-8),-BH-TH-62);c.stroke();
-  poly(c,pts);c.fillStyle=STONE;c.fill();
-  c.save();poly(c,pts);c.clip();
-  c.strokeStyle="rgba(35,36,58,.28)";c.lineWidth=1.6;
-  for(var row=0;row<9;row++){var y=-row*17-16;c.beginPath();c.moveTo(-BW,y+(r()-.5)*2);c.lineTo(BW,y+(r()-.5)*2);c.stroke();
-    for(var q=-BW+(row%2?14:0);q<BW;q+=28){c.beginPath();c.moveTo(q+r()*2,y);c.lineTo(q+r()*2,y+17);c.stroke();}}
-  c.fillStyle=s.col;c.globalAlpha=.2;c.fillRect(-BW,-BH-TH-12,BW*2,BH+TH+12);c.globalAlpha=1;
-  for(i=0;i<s.marks.length;i++){m=s.marks[i];var hp=[],a;for(a=0;a<9;a++){var rr=m.r*(.65+r()*.6);hp.push([m.x+Math.cos(a/9*6.283)*rr,m.y+Math.sin(a/9*6.283)*rr]);}poly(c,hp);c.fillStyle="#4a4450";c.fill();c.strokeStyle=INK;c.lineWidth=2.5;c.stroke();
-    c.lineWidth=1.8;for(a=0;a<3;a++){var an=r()*6.28;c.beginPath();c.moveTo(m.x+Math.cos(an)*m.r,m.y+Math.sin(an)*m.r);c.lineTo(m.x+Math.cos(an+.3)*m.r*1.7,m.y+Math.sin(an+.3)*m.r*1.7);c.lineTo(m.x+Math.cos(an)*m.r*2.2,m.y+Math.sin(an)*m.r*2.2);c.stroke();}}
+  c.lineJoin="round";c.strokeStyle=INK;c.lineWidth=7;c.beginPath(); // thick ink first, so only the outside edge shows
+  for(i=0;i<s.blocks.length;i++){q=s.blocks[i];c.rect((q.c-4)*CW,-q.y-CH,CW,CH);}c.stroke();
+  for(i=0;i<s.blocks.length;i++){q=s.blocks[i];x=(q.c-4)*CW;y=-q.y-CH;if(q.door&&q.r<2&&q.y===q.r*CH)n++;
+    c.fillStyle=s.shades[q.k];c.fillRect(x,y,CW,CH);c.strokeStyle="rgba(35,36,58,.38)";c.lineWidth=1.5;c.beginPath();
+    c.moveTo(x+q.j[0],y+q.j[1]);c.lineTo(x+CW+q.j[2],y+q.j[3]);c.moveTo(x+q.j[1],y);c.lineTo(x+q.j[3],y+CH);c.stroke();
+    if(q.win){c.fillStyle=INK;c.fillRect(x+CW/2-4,y+1,8,CH-2);}
+    if(q.crack){c.strokeStyle=INK;c.lineWidth=1.8;c.beginPath();c.moveTo(x+4+q.j[0]*3,y);c.lineTo(x+9+q.j[1]*2,y+CH*.45);c.lineTo(x+6+q.j[2]*3,y+CH*.6);c.lineTo(x+12+q.j[3]*3,y+CH);c.stroke();}}
+  if(n===4){c.fillStyle=INK;c.beginPath();c.moveTo(-12,0);c.lineTo(-12,-16);c.arc(0,-16,12,Math.PI,0);c.lineTo(12,0);c.fill();}
   c.restore();
-  // door and windows
-  c.fillStyle=INK;c.beginPath();c.moveTo(-13,0);c.lineTo(-13,-24);c.arc(0,-24,13,Math.PI,0);c.lineTo(13,0);c.fill();
-  c.fillRect(-22,-BH-48,8,20);c.fillRect(14,-BH-48,8,20);
-  ink(c,pts,r,true,3.4);c.restore();
 }
 function paintStatic(){
   var r=rng(seed*3+5),i,x;b.setTransform(S,0,0,S,0,0);
@@ -282,11 +308,11 @@ function paintStatic(){
   b.strokeStyle=INK;b.lineJoin="round";b.lineWidth=3.4;b.beginPath();for(i=0;i<line.length;i++)b[i?"lineTo":"moveTo"](line[i][0],line[i][1]);b.stroke();
   b.lineWidth=1.1;b.beginPath();for(i=0;i<line.length;i+=3)b[i?"lineTo":"moveTo"](line[i][0]+(r()-.5)*4,line[i][1]+(r()-.5)*4);b.stroke();
   b.lineWidth=2;for(i=0;i<46;i++){x=Math.floor(r()*W);if(land[x]<GY-3)continue;b.beginPath();b.moveTo(x,land[x]);b.lineTo(x-4,land[x]-9);b.moveTo(x,land[x]);b.lineTo(x+3,land[x]-11);b.stroke();}
-  for(i=0;i<2;i++)paintCastle(b,sides[i],r);
+  for(i=0;i<2;i++)if(!sides[i].moving)paintCastle(b,sides[i],r);
 }
 function text(s,x,y,size,col,al){g.font=size+"px Brush, sans-serif";g.textAlign=al||"center";g.textBaseline="alphabetic";g.fillStyle=col||INK;g.fillText(s,x,y);}
 function drawCannon(s,active){
-  if(s.hp<=0)return;var c=cannonPos(s),a=s.ang*Math.PI/180,r=rng(99);
+  if(s.down)return;var c=cannonPos(s),a=s.ang*Math.PI/180,r=rng(99);
   g.save();g.translate(c.x,c.y);g.scale(s.dir,1);
   g.save();g.rotate(-a);var p=[[-14,-11],[44,-9],[44,-13],[50,-13],[50,13],[44,13],[44,9],[-14,11]];poly(g,p);g.fillStyle=s.col;g.fill();ink(g,p,r,true,3);g.restore();
   g.beginPath();g.arc(0,2,13,0,7);g.fillStyle=STONE;g.fill();g.lineWidth=3.2;g.strokeStyle=INK;g.stroke();g.beginPath();g.arc(0,2,4,0,7);g.fillStyle=INK;g.fill();
@@ -294,15 +320,18 @@ function drawCannon(s,active){
   g.restore();
 }
 function drawFlag(s){
-  if(s.hp<=0)return;var x=s.x-s.dir*(TW-8),y=GY-BH-TH-62,d=wind<0?-1:1,len=16+Math.abs(wind)*2.2,sag=(1-Math.abs(wind)/10)*16,w=Math.sin(t*(3+Math.abs(wind)*.8))*3;
+  if(s.down)return;var x=s.x-s.dir*CW*1.5,by=GY-colTop(s,s.dir>0?2:5),y=by-50,d=wind<0?-1:1,len=16+Math.abs(wind)*2.2,sag=(1-Math.abs(wind)/10)*16,w=Math.sin(t*(3+Math.abs(wind)*.8))*3;
+  g.strokeStyle=INK;g.lineWidth=3;g.beginPath();g.moveTo(x,by);g.lineTo(x,y);g.stroke();
   g.beginPath();g.moveTo(x,y);g.quadraticCurveTo(x+d*len*.5,y+sag*.4-w,x+d*len,y+sag+9+w);g.quadraticCurveTo(x+d*len*.5,y+18+sag*.6+w,x,y+20);g.closePath();g.fillStyle=s.col;g.fill();g.strokeStyle=INK;g.lineWidth=2.6;g.stroke();
 }
 function cloud(c){g.save();g.translate(c.x,c.y);g.scale(c.s,c.s);g.beginPath();g.moveTo(-56,18);g.bezierCurveTo(-86,14,-74,-18,-46,-12);g.bezierCurveTo(-40,-42,4,-42,12,-18);g.bezierCurveTo(34,-34,62,-16,52,2);g.bezierCurveTo(76,4,70,20,52,18);g.closePath();g.fillStyle="#fffdf6";g.fill();g.lineWidth=2.4;g.strokeStyle="rgba(35,36,58,.45)";g.stroke();g.restore();}
 function bar(x,y,w,h,f,col){g.fillStyle="#fffdf6";g.fillRect(x,y,w,h);g.fillStyle=col;g.fillRect(x,y,w*clamp(f,0,1),h);ink(g,[[x,y],[x+w,y],[x+w,y+h],[x,y+h]],rng(Math.round(x+y)+3),true,2.8);}
 function health(s,left){
-  var x=left?70:W-70-250,al=left?"left":"right",tx=left?70:W-70;
-  text(s.name,tx,72,38,s.col,al);text(String(Math.ceil(s.hp)),left?x+250:x,72,32,INK,left?"right":"left");
-  bar(x,82,250,20,s.show/100,s.hp>35?s.col:(Math.sin(t*9)>0?s.col:"#e9a13b"));
+  var x=left?70:W-70-250,tx=left?70:W-70,d=damage(s),n=score[left?0:1],i;
+  text(s.name,tx,72,38,s.col,left?"left":"right");text(d+"% damage",left?x+250:x,72,28,INK,left?"right":"left");
+  bar(x,82,250,20,s.show/100,s.show<LIMIT*.6?s.col:(Math.sin(t*9)>0?s.col:"#e9a13b"));
+  var m=x+250*LIMIT/100;g.strokeStyle=INK;g.lineWidth=3;g.beginPath();g.moveTo(m,78);g.lineTo(m,108);g.stroke(); // castle falls here
+  for(i=0;i<GAMES;i++){g.beginPath();g.arc(left?x+12+i*30:x+238-i*30,126,9,0,7);g.fillStyle=i<n?s.col:"#fffdf6";g.fill();g.lineWidth=2.6;g.stroke();}
 }
 function readout(s,active){
   var x=s.x;g.globalAlpha=active?1:.75;
@@ -333,7 +362,7 @@ function draw(){
   g.save();g.translate(sx,sy);
   if(state==="aim"&&lastTrail)dots(lastTrail,BLUE,.3);
   if(trail.length)dots(trail,sides[turn].col,.75);
-  for(i=0;i<2;i++){drawFlag(sides[i]);drawCannon(sides[i],(state==="aim"&&i===0)||(state==="cpu"&&i===1));}
+  for(i=0;i<2;i++){drawFlag(sides[i]);if(sides[i].moving)paintCastle(g,sides[i],null);drawCannon(sides[i],(state==="aim"&&i===0)||(state==="cpu"&&i===1));}
   if(ball)drawBall();
   for(i=0;i<parts.length;i++){p=parts[i];g.globalAlpha=Math.min(1,p.life*2.5);g.fillStyle=p.c;if(p.k){g.save();g.translate(p.x,p.y);g.rotate(p.a);g.fillRect(-p.r,-p.r*.7,p.r*2,p.r*1.4);g.strokeStyle=INK;g.lineWidth=2;g.strokeRect(-p.r,-p.r*.7,p.r*2,p.r*1.4);g.restore();}else{g.beginPath();g.arc(p.x,p.y,p.r*(1.6-p.life/p.max*.6),0,7);g.fill();}}
   g.globalAlpha=1;
@@ -348,13 +377,14 @@ function draw(){
   if(state==="title"){
     card(370,92,540,440);text("Castle",W/2,178,92,BLUE);text("Fire",W/2,262,92,RED);
     option("Play",346,menu===0,400);option("CPU skill: "+DIFF[diff].name,412,menu===1,400);option("Sound: "+(sound?"On":"Off"),478,menu===2,400);
-    text("You have won "+wins[0]+", CPU has won "+wins[1],W/2,640,30,INK);
+    text("Best 2 out of 3 games",W/2,632,32,INK);text("Matches won: you "+wins[0]+", CPU "+wins[1],W/2,670,28,INK);
   }else if(state==="pause"){
     card(420,210,440,270);text("Paused",W/2,290,64,INK);option("Keep playing",364,pauseSel===0,340);option("Quit to title",432,pauseSel===1,340);
   }else if(state==="over"){
-    card(380,200,520,270);text(winner===0?"You win!":"CPU wins!",W/2,296,88,winner===0?BLUE:RED);
-    text("You "+wins[0]+"   CPU "+wins[1],W/2,354,38,INK);
-    if(stateT>1)option("Play again",428,true,300);
+    var sweep=matchOver&&score[1-winner]===0,who=winner===0?"You win ":"CPU wins ";
+    card(340,190,600,290);text(who+(matchOver?"the match!":"game "+gameNo+"!"),W/2,278,matchOver?68:76,winner===0?BLUE:RED);
+    text("Games: you "+score[0]+", CPU "+score[1]+(sweep?".  Two in a row!":""),W/2,346,38,INK);
+    if(stateT>1)option(matchOver?"New match":"Next game",428,true,300);
   }
 }
 
@@ -369,7 +399,7 @@ function frame(now){
   // if the stick can't keep up at 1080p, drop to 720p once
   if(S>1&&raw<.5){slowT+=raw;nF++;if(slowT>3){if(nF/slowT<38)setScale(1);slowT=0;nF=0;}}
 }
-load();newGame();state="title";fit();setScale(S);
+load();newMatch();state="title";fit();setScale(S);
 function begin(){cv.focus();requestAnimationFrame(function(n){lastT=n;frame(n);});}
 if(document.fonts&&document.fonts.load)document.fonts.load("40px Brush").then(begin,begin);else begin();
 })();

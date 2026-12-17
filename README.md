@@ -2,6 +2,7 @@
 
 A turn-based castle cannon game for Amazon Fire TV, built for the Fire TV Stick 4K (1st gen, Fire OS 6).
 Lob shots over the mountain, read the wind, and knock down the CPU's castle first.
+Castles break apart block by block and fall at 76% damage. A match is best 2 out of 3 games.
 
 ![Aiming over the mountain](screenshot.png)
 
