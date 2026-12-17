@@ -1,0 +1,6 @@
+build/
+signing/
+*.keystore
+__pycache__/
+node_modules/
+shots/

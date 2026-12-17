@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Castle Fire</title>
+<style>
+@font-face{font-family:Brush;src:url(data:font/woff2;base64,__FONT__) format("woff2")}
+html,body{margin:0;height:100%;background:#23243a;overflow:hidden}
+canvas{position:absolute;left:0;top:0;right:0;bottom:0;margin:auto;display:block;outline:none}
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0" aria-label="Castle Fire game. Up and Down change angle, Left and Right change power, Enter fires, Escape pauses."></canvas>
+<script>
+(function(){
+"use strict";
+// Plain ES5 on purpose: the Fire OS 6 web engine can be old.
+
+/* ---------- settings you can tweak ---------- */
+var GRAVITY=300;          // pull on the cannonball
+var SPEED=8.3;            // launch speed per point of power
+var WIND_PUSH=4;          // sideways push per point of wind
+var WIND_MAX=10;
+var BLAST=46;             // crater size
+var DIFF=[                // CPU aim error: first shots, and how fast it learns
+  {name:"Easy",  err:16,  learn:0.90, min:7},
+  {name:"Normal",err:10,  learn:0.82, min:3.8},
+  {name:"Hard",  err:5.5, learn:0.75, min:1.8}
+];
+
+/* ---------- constants ---------- */
+var W=1280,H=720,GY=560;
+var INK="#23243a",PAPER="#f4eedf",GRASS="#b3cd92",ROCK="#cdb997",BLUE="#3767cf",RED="#d2432f",STONE="#e3ddd0";
+var cv=document.getElementById("c"),g=cv.getContext("2d"),S=1.5;
+var bg=document.createElement("canvas"),b=bg.getContext("2d");
+
+var state="load",prev="",t=0,stateT=0,turn=0,round=0,wind=0,land=[],seed=1;
+var sides=[],ball=null,parts=[],trail=[],lastTrail=null,shake=0,msg="",msgT=0,winner=-1,cpuPlan=null,shots=0,flash=null;
+var menu=0,pauseSel=0,diff=1,sound=true,wins=[0,0];
+var held={},holdT=0,holdN=0;
+var clouds=[{x:250,y:205,s:1},{x:760,y:212,s:1.15},{x:1080,y:250,s:.8}];
+
+function load(){try{var o=JSON.parse(localStorage.getItem("castle")||"{}");if(o.d>=0&&o.d<3)diff=o.d;if(o.s===false)sound=false;if(o.w&&o.w.length===2)wins=[o.w[0]|0,o.w[1]|0];}catch(e){}}
+function save(){try{localStorage.setItem("castle",JSON.stringify({d:diff,s:sound,w:wins}));}catch(e){}}
+
+/* ---------- random helpers ---------- */
+function rng(s){return function(){s=(s*16807)%2147483647;return (s-1)/2147483646;};}
+function rnd(a,z){return a+Math.random()*(z-a);}
+function gauss(){return (Math.random()+Math.random()+Math.random()+Math.random()-2)*1.73;}
+function clamp(v,a,z){return v<a?a:v>z?z:v;}
+
+/* ---------- sound ---------- */
+var ac=null;
+function audio(){if(!sound)return null;try{if(!ac){var A=window.AudioContext||window.webkitAudioContext;if(!A)return null;ac=new A();}if(ac.state==="suspended")ac.resume();}catch(e){ac=null;}return ac;}
+function tone(f0,f1,d,v,type){var a=audio();if(!a)return;var o=a.createOscillator(),q=a.createGain(),n=a.currentTime;o.type=type||"sine";o.frequency.setValueAtTime(f0,n);o.frequency.exponentialRampToValueAtTime(f1,n+d);q.gain.setValueAtTime(v,n);q.gain.exponentialRampToValueAtTime(.001,n+d);o.connect(q);q.connect(a.destination);o.start(n);o.stop(n+d);}
+var noiseBuf=null;
+function noise(d,v,f){var a=audio();if(!a)return;if(!noiseBuf){noiseBuf=a.createBuffer(1,a.sampleRate,a.sampleRate);var x=noiseBuf.getChannelData(0);for(var i=0;i<x.length;i++)x[i]=Math.random()*2-1;}
+ var s=a.createBufferSource(),l=a.createBiquadFilter(),q=a.createGain(),n=a.currentTime;s.buffer=noiseBuf;l.type="lowpass";l.frequency.setValueAtTime(f,n);l.frequency.exponentialRampToValueAtTime(80,n+d);q.gain.setValueAtTime(v,n);q.gain.exponentialRampToValueAtTime(.001,n+d);s.connect(l);l.connect(q);q.connect(a.destination);s.start(n);s.stop(n+d);}
+function sTick(){tone(900,700,.03,.05,"square");}
+function sFire(){noise(.35,.5,1800);tone(160,50,.3,.5);}
+function sBoom(big){noise(big?1.1:.6,big?.8:.45,big?1400:700);tone(110,32,big?.8:.4,.6);}
+function sWin(ok){var n=ok?[523,659,784,1047]:[392,330,262,196],i;for(i=0;i<4;i++)(function(i){setTimeout(function(){tone(n[i],n[i],.28,.18,"triangle");},i*150);})(i);}
+
+/* ---------- world ---------- */
+function makeLand(){
+  seed=1+Math.floor(Math.random()*1e6);var r=rng(seed*7+11),i,x;for(i=0;i<5;i++)r();
+  var cx=640+(r()-.5)*110,h=230+r()*90,wl=185+r()*45,wr=185+r()*45;
+  // jagged outline: a few random ledges, joined by straight lines like the pencil sketch
+  var pts=[[cx-wl,0]],k,n=6;
+  for(k=1;k<n;k++)pts.push([cx-wl+wl*.86*(k/n)+(r()-.5)*16,h*Math.pow(k/n,.85)*(.93+r()*.14)]);
+  pts.push([cx-wl*.1,h]);pts.push([cx+wr*.12,h*(.95+r()*.05)]);
+  for(k=n-1;k>=1;k--)pts.push([cx+wr-wr*.84*(k/n)+(r()-.5)*16,h*Math.pow(k/n,.85)*(.93+r()*.14)]);
+  pts.push([cx+wr,0]);
+  land=[];var j=0;
+  for(x=0;x<=W;x++){
+    var e=0;
+    if(x>=pts[0][0]&&x<=pts[pts.length-1][0]){while(j<pts.length-2&&pts[j+1][0]<x)j++;var p=pts[j],q=pts[j+1];e=p[1]+(q[1]-p[1])*clamp((x-p[0])/Math.max(1,q[0]-p[0]),0,1);}
+    land.push(GY-Math.max(0,e));
+  }
+}
+function castle(x,dir,name,col){return {x:x,dir:dir,name:name,col:col,hp:100,show:100,ang:45,pow:60,marks:[],hurt:0};}
+// castle shape, same as the drawing: wide base, narrow tower, cannon on top
+var BW=78,BH=62,TW=42,TH=84;
+function cannonPos(s){return {x:s.x,y:GY-BH-TH-16};}
+function newGame(){
+  makeLand();sides=[castle(185,1,"YOU",BLUE),castle(1095,-1,"CPU",RED)];
+  turn=0;round=0;shots=0;winner=-1;trail=[];lastTrail=null;parts=[];ball=null;newWind();paintStatic();
+}
+function newWind(){var w;do{w=Math.round(rnd(-WIND_MAX,WIND_MAX));}while(w===wind);wind=w;}
+
+/* ---------- ball flight, shared by the real shot and the CPU's thinking ---------- */
+function launch(s,ang,pow){
+  var c=cannonPos(s),a=ang*Math.PI/180,v=pow*SPEED;
+  return {x:c.x+Math.cos(a)*46*s.dir,y:c.y-Math.sin(a)*46,vx:Math.cos(a)*v*s.dir,vy:-Math.sin(a)*v,age:0,own:s};
+}
+function step(o,dt){o.vx+=wind*WIND_PUSH*dt;o.vy+=GRAVITY*dt;o.x+=o.vx*dt;o.y+=o.vy*dt;o.age+=dt;}
+function hitCastle(o){
+  for(var i=0;i<2;i++){var s=sides[i];if(s===o.own&&o.age<.35)continue;
+    var dx=Math.abs(o.x-s.x),r=6;
+    if(dx<TW+r&&o.y>GY-BH-TH-12-r&&o.y<GY-BH)return {s:s,top:true};
+    if(dx<BW+r&&o.y>GY-BH-r&&o.y<GY+10)return {s:s,top:false};
+    var c=cannonPos(s);if(Math.abs(o.x-c.x)<20&&Math.abs(o.y-c.y)<20)return {s:s,top:true};
+  }
+  return null;
+}
+function check(o){
+  var h=hitCastle(o);if(h)return {type:"castle",s:h.s,top:h.top};
+  if(o.x<-60||o.x>W+60)return o.y>GY||o.age>12||o.x<-600||o.x>W+600?{type:"out"}:(o.vy>0&&o.y>0?{type:"out"}:null);
+  var xi=Math.round(clamp(o.x,0,W));
+  if(o.y>=land[xi]-3)return {type:"land"};
+  return o.age>14?{type:"out"}:null;
+}
+function plan(){
+  // try lots of shots in its head, keep the ones that land, then wobble the aim like a person would
+  var me=sides[1],foe=sides[0],good=[],a,p,o,r,best;
+  for(a=40;a<=76;a+=4){best=null;
+    for(p=40;p<=100;p+=1){o=launch(me,a,p);r=null;while(!r){step(o,1/50);r=check(o);}
+      if(r.type==="castle"&&r.s===foe){var d=Math.abs(o.x-foe.x);if(!best||d<best.d)best={a:a,p:p,d:d};}}
+    if(best)good.push(best);}
+  var c=good.length?good[Math.floor(Math.random()*good.length)]:{a:60,p:75},D=DIFF[diff];
+  var e=Math.max(D.min,D.err*Math.pow(D.learn,round));
+  return {a:clamp(Math.round(c.a+gauss()*e*.3),10,85),p:clamp(Math.round(c.p+gauss()*e),20,100)};
+}
+
+/* ---------- turn flow ---------- */
+function go(s){state=s;stateT=0;}
+function say(m){msg=m;msgT=1.6;}
+function startTurn(){
+  if(turn===0){go("aim");say("Your turn");}
+  else{cpuPlan=plan();go("cpu");say("CPU's turn");}
+}
+function fire(){
+  var s=sides[turn];ball=launch(s,s.ang,s.pow);trail=[];shots++;sFire();go("fly");
+  var i;for(i=0;i<10;i++)parts.push({x:ball.x,y:ball.y,vx:ball.vx*.12+rnd(-40,40),vy:ball.vy*.12+rnd(-40,40),r:rnd(6,13),life:.6,max:.6,c:"#b9b4aa",k:0});
+}
+function explode(r){
+  var x=ball.x,y=ball.y,i,s,big=r.type==="castle";
+  flash={x:x,y:y,t:0,r:big?66:48};shake=big?14:7;sBoom(big);
+  for(i=0;i<(big?26:18);i++)parts.push({x:x,y:y,vx:rnd(-190,190),vy:rnd(-300,-30),r:rnd(4,9),life:rnd(.7,1.4),max:1.4,c:big?STONE:(y<GY-6?ROCK:GRASS),k:1,a:rnd(0,6)});
+  for(i=0;i<2;i++){s=sides[i];var dmg=0;
+    if(big&&r.s===s)dmg=r.top?36:28;
+    else{var dx=Math.max(0,Math.abs(x-s.x)-BW),dy=Math.max(0,(GY-BH-TH)-y),d=Math.sqrt(dx*dx+dy*dy);if(d<BLAST+14)dmg=Math.round(16*(1-d/(BLAST+14)));}
+    if(dmg>0){s.hp=Math.max(0,s.hp-dmg);s.hurt=1;s.lastDmg=dmg;
+      s.marks.push({x:clamp(x-s.x,-BW+12,BW-12),y:clamp(y-GY,-BH-TH+8,-10),r:13+dmg*.3});}
+  }
+  if(r.type==="land"){
+    for(i=Math.max(0,Math.ceil(x-BLAST));i<=Math.min(W,x+BLAST);i++){
+      if(Math.abs(i-sides[0].x)<BW+8||Math.abs(i-sides[1].x)<BW+8)continue;
+      var q=y-8+Math.sqrt(BLAST*BLAST-(i-x)*(i-x))*.8;land[i]=Math.min(Math.max(land[i],q),Math.max(land[i],GY+16));}
+  }
+  paintStatic();
+}
+function endShot(r){
+  if(r.type!=="out")explode(r);
+  if(turn===0)lastTrail=trail;
+  trail=turn===0?[]:trail;ball=null;go("after");
+  if(r.type==="out")say("Out of bounds!");
+  else if(r.type==="castle")say(r.s===sides[turn]?"Oops! Own castle!":"Direct hit!");
+  else if(sides[0].hurt===1||sides[1].hurt===1)say("Close! Splash damage");
+  else say(land[Math.round(clamp(flash.x,0,W))]<GY-20?"Hit the mountain":"Missed!");
+}
+function nextTurn(){
+  var i;for(i=0;i<2;i++)if(sides[i].hp<=0){winner=1-i;wins[winner]++;save();sWin(winner===0);go("over");return;}
+  trail=[];turn=1-turn;if(turn===0){round++;newWind();}startTurn();
+}
+
+/* ---------- input ---------- */
+var MAP={37:"left",38:"up",39:"right",40:"down",13:"ok",32:"ok",27:"back",8:"back"};
+function adjust(k,n){
+  var s=sides[0],a=s.ang,p=s.pow;
+  if(k==="up")s.ang=clamp(s.ang+n,5,85);if(k==="down")s.ang=clamp(s.ang-n,5,85);
+  if(k==="right")s.pow=clamp(s.pow+n,20,100);if(k==="left")s.pow=clamp(s.pow-n,20,100);
+  if(a!==s.ang||p!==s.pow)sTick();
+}
+function press(k){
+  audio();
+  if(state==="title"){
+    if(k==="up"){menu=(menu+2)%3;sTick();}
+    else if(k==="down"){menu=(menu+1)%3;sTick();}
+    else if(menu===0&&k==="ok"){newGame();startTurn();}
+    else if(menu===1&&(k==="ok"||k==="right"||k==="left")){diff=(diff+(k==="left"?2:1))%3;sTick();save();}
+    else if(menu===2&&(k==="ok"||k==="right"||k==="left")){sound=!sound;sTick();save();}
+  }else if(state==="pause"){
+    if(k==="up"||k==="down"){pauseSel=1-pauseSel;sTick();}
+    else if(k==="back"||(k==="ok"&&pauseSel===0)){state=prev;}
+    else if(k==="ok"){newGame();go("title");}
+  }else if(state==="over"){
+    if(stateT>1){if(k==="ok"){newGame();startTurn();}else if(k==="back"){newGame();go("title");}}
+  }else if(k==="back"){prev=state;pauseSel=0;state="pause";held={};}
+  else if(state==="aim"){
+    if(k==="ok")fire();else{adjust(k,1);holdT=0;holdN=0;}
+  }
+}
+// The Fire TV app calls these directly; the browser uses the listeners below.
+window.TV={
+  key:function(k,down){if(down){if(!held[k]){held[k]=true;press(k);}}else held[k]=false;},
+  back:function(){if(state==="title")return false;press("back");return true;},
+  clear:function(){held={};},
+  sleep:function(){held={};if(state==="aim"||state==="cpu"||state==="fly"||state==="after"){prev=state;pauseSel=0;state="pause";}},
+  peek:function(){return {state:state,turn:turn,wind:wind,round:round,hp:sides.map(function(s){return s.hp;}),ang:sides[0].ang,pow:sides[0].pow,shots:shots,diff:diff,scale:S,wins:wins};},
+  _t:{plan:plan,launch:launch,step:step,check:check,sides:function(){return sides;},newGame:newGame,newWind:newWind,set:function(o){if("diff" in o)diff=o.diff;if("round" in o)round=o.round;if("wind" in o)wind=o.wind;},tick:function(dt){update(dt);},draw:function(){draw();}}
+};
+window.addEventListener("keydown",function(e){var k=MAP[e.keyCode];if(!k)return;e.preventDefault();if(!e.repeat)window.TV.key(k,1);});
+window.addEventListener("keyup",function(e){var k=MAP[e.keyCode];if(k)window.TV.key(k,0);});
+window.addEventListener("blur",function(){held={};});
+cv.addEventListener("click",function(){cv.focus();});
+
+/* ---------- update ---------- */
+var flyAcc=0;
+function update(dt){
+  t+=dt;var i,p;
+  for(i=0;i<clouds.length;i++){var c=clouds[i];c.x+=(wind*5)*dt;if(c.x>W+110)c.x=-110;if(c.x<-110)c.x=W+110;}
+  if(state==="pause")return;
+  stateT+=dt;if(msgT>0)msgT-=dt;shake=Math.max(0,shake-dt*26);
+  if(flash){flash.t+=dt;if(flash.t>.45&&state!=="after")flash=null;}
+  for(i=0;i<sides.length;i++){var s=sides[i];s.show+=(s.hp-s.show)*Math.min(1,dt*5);s.hurt=Math.max(0,s.hurt-dt*.8);}
+  for(i=parts.length-1;i>=0;i--){p=parts[i];p.life-=dt;if(p.life<=0){parts.splice(i,1);continue;}if(p.k)p.vy+=520*dt;else{p.vx*=.95;p.vy*=.95;}p.x+=p.vx*dt;p.y+=p.vy*dt;if(p.k)p.a+=dt*6;}
+  if(state==="aim"){
+    var k=held.up?"up":held.down?"down":held.left?"left":held.right?"right":null;
+    if(k){holdT+=dt;if(holdT>.35){var rate=holdT>1.4?38:16;holdN+=dt*rate;while(holdN>=1){holdN-=1;adjust(k,1);}}}else holdT=0;
+  }else if(state==="cpu"){
+    var m=sides[1];
+    if(stateT>.9){
+      holdN+=dt*34;while(holdN>=1){holdN-=1;if(m.ang!==cpuPlan.a){m.ang+=m.ang<cpuPlan.a?1:-1;sTick();}else if(m.pow!==cpuPlan.p){m.pow+=m.pow<cpuPlan.p?1:-1;sTick();}}
+      if(m.ang===cpuPlan.a&&m.pow===cpuPlan.p){m.wait=(m.wait||0)+dt;if(m.wait>.5){m.wait=0;fire();}}
+    }
+  }else if(state==="fly"){
+    flyAcc+=dt*1.15;var h=1/120,r=null;
+    while(flyAcc>=h&&!r){flyAcc-=h;step(ball,h);if(!trail.length||Math.abs(ball.x-trail[trail.length-1].x)+Math.abs(ball.y-trail[trail.length-1].y)>17)trail.push({x:ball.x,y:ball.y});r=check(ball);}
+    if(r){flyAcc=0;endShot(r);}
+  }else if(state==="after"&&stateT>1.7)nextTurn();
+}
+
+/* ---------- drawing: ink on paper ---------- */
+function wob(c,pts,r,close,amp){ // hand-drawn outline
+  amp=amp===undefined?1.6:amp;var i,n=pts.length+(close?1:0);c.beginPath();
+  for(i=0;i<n;i++){var p=pts[i%pts.length],x=p[0]+(r()-.5)*amp*2,y=p[1]+(r()-.5)*amp*2;
+    if(!i)c.moveTo(x,y);else{var q=pts[i-1];c.quadraticCurveTo((q[0]+p[0])/2+(r()-.5)*amp*2,(q[1]+p[1])/2+(r()-.5)*amp*2,x,y);}}
+}
+function ink(c,pts,r,close,w){c.strokeStyle=INK;c.lineJoin=c.lineCap="round";c.lineWidth=w||3;wob(c,pts,r,close);c.stroke();c.lineWidth=1.2;wob(c,pts,r,close,2.4);c.stroke();}
+function poly(c,pts){c.beginPath();for(var i=0;i<pts.length;i++)c[i?"lineTo":"moveTo"](pts[i][0],pts[i][1]);c.closePath();}
+function castlePts(){
+  var top=-BH-TH,p=[[-BW,0],[-BW,-BH],[-TW,-BH],[-TW,top-12]],i,u=TW*2/7;
+  for(i=0;i<7;i++){var y=i%2?top:top-12;if(i)p.push([-TW+u*i,y]);p.push([-TW+u*(i+1),y]);}
+  p.push([TW,-BH],[BW,-BH],[BW,0]);return p;
+}
+function paintCastle(c,s,r){
+  c.save();c.translate(s.x,GY);var i,m;
+  if(s.hp<=0){ // rubble
+    for(i=0;i<26;i++){var w=12+r()*16,x=(r()-.5)*2*BW,yy=-r()*(46*(1-Math.abs(x)/BW*.8));c.save();c.translate(x,yy);c.rotate(r()*3);poly(c,[[-w/2,-w/3],[w/2,-w/3],[w/2,w/3],[-w/2,w/3]]);c.fillStyle=i%3?STONE:s.col;c.fill();c.strokeStyle=INK;c.lineWidth=2.2;c.stroke();c.restore();}
+    c.restore();return;
+  }
+  var pts=castlePts();
+  // flag pole sits behind the battlements
+  c.strokeStyle=INK;c.lineWidth=3;c.beginPath();c.moveTo(-s.dir*(TW-8),-BH-TH-8);c.lineTo(-s.dir*(TW-8),-BH-TH-62);c.stroke();
+  poly(c,pts);c.fillStyle=STONE;c.fill();
+  c.save();poly(c,pts);c.clip();
+  c.strokeStyle="rgba(35,36,58,.28)";c.lineWidth=1.6;
+  for(var row=0;row<9;row++){var y=-row*17-16;c.beginPath();c.moveTo(-BW,y+(r()-.5)*2);c.lineTo(BW,y+(r()-.5)*2);c.stroke();
+    for(var q=-BW+(row%2?14:0);q<BW;q+=28){c.beginPath();c.moveTo(q+r()*2,y);c.lineTo(q+r()*2,y+17);c.stroke();}}
+  c.fillStyle=s.col;c.globalAlpha=.2;c.fillRect(-BW,-BH-TH-12,BW*2,BH+TH+12);c.globalAlpha=1;
+  for(i=0;i<s.marks.length;i++){m=s.marks[i];var hp=[],a;for(a=0;a<9;a++){var rr=m.r*(.65+r()*.6);hp.push([m.x+Math.cos(a/9*6.283)*rr,m.y+Math.sin(a/9*6.283)*rr]);}poly(c,hp);c.fillStyle="#4a4450";c.fill();c.strokeStyle=INK;c.lineWidth=2.5;c.stroke();
+    c.lineWidth=1.8;for(a=0;a<3;a++){var an=r()*6.28;c.beginPath();c.moveTo(m.x+Math.cos(an)*m.r,m.y+Math.sin(an)*m.r);c.lineTo(m.x+Math.cos(an+.3)*m.r*1.7,m.y+Math.sin(an+.3)*m.r*1.7);c.lineTo(m.x+Math.cos(an)*m.r*2.2,m.y+Math.sin(an)*m.r*2.2);c.stroke();}}
+  c.restore();
+  // door and windows
+  c.fillStyle=INK;c.beginPath();c.moveTo(-13,0);c.lineTo(-13,-24);c.arc(0,-24,13,Math.PI,0);c.lineTo(13,0);c.fill();
+  c.fillRect(-22,-BH-48,8,20);c.fillRect(14,-BH-48,8,20);
+  ink(c,pts,r,true,3.4);c.restore();
+}
+function paintStatic(){
+  var r=rng(seed*3+5),i,x;b.setTransform(S,0,0,S,0,0);
+  b.fillStyle=PAPER;b.fillRect(0,0,W,H);
+  b.fillStyle="rgba(120,100,70,.10)";for(i=0;i<420;i++)b.fillRect(r()*W,r()*GY,1+r()*2,1);
+  b.save();b.beginPath();b.moveTo(0,H);for(x=0;x<=W;x+=2)b.lineTo(x,land[x]);b.lineTo(W,H);b.closePath();
+  b.fillStyle=ROCK;b.fill();b.clip();
+  b.strokeStyle="rgba(90,66,40,.38)";b.lineWidth=2;b.lineCap="round"; // pencil shading on the far slope
+  for(i=0;i<150;i++){x=400+r()*500;var y=200+r()*360,l=14+r()*26;if(x<590&&r()<.75)continue;b.beginPath();b.moveTo(x,y);b.lineTo(x-l*.6,y+l);b.stroke();}
+  b.fillStyle=GRASS;b.fillRect(0,GY-1,W,H);
+  b.restore();
+  var line=[];for(x=0;x<=W;x+=4)line.push([x,land[x]]);
+  b.strokeStyle=INK;b.lineJoin="round";b.lineWidth=3.4;b.beginPath();for(i=0;i<line.length;i++)b[i?"lineTo":"moveTo"](line[i][0],line[i][1]);b.stroke();
+  b.lineWidth=1.1;b.beginPath();for(i=0;i<line.length;i+=3)b[i?"lineTo":"moveTo"](line[i][0]+(r()-.5)*4,line[i][1]+(r()-.5)*4);b.stroke();
+  b.lineWidth=2;for(i=0;i<46;i++){x=Math.floor(r()*W);if(land[x]<GY-3)continue;b.beginPath();b.moveTo(x,land[x]);b.lineTo(x-4,land[x]-9);b.moveTo(x,land[x]);b.lineTo(x+3,land[x]-11);b.stroke();}
+  for(i=0;i<2;i++)paintCastle(b,sides[i],r);
+}
+function text(s,x,y,size,col,al){g.font=size+"px Brush, sans-serif";g.textAlign=al||"center";g.textBaseline="alphabetic";g.fillStyle=col||INK;g.fillText(s,x,y);}
+function drawCannon(s,active){
+  if(s.hp<=0)return;var c=cannonPos(s),a=s.ang*Math.PI/180,r=rng(99);
+  g.save();g.translate(c.x,c.y);g.scale(s.dir,1);
+  g.save();g.rotate(-a);var p=[[-14,-11],[44,-9],[44,-13],[50,-13],[50,13],[44,13],[44,9],[-14,11]];poly(g,p);g.fillStyle=s.col;g.fill();ink(g,p,r,true,3);g.restore();
+  g.beginPath();g.arc(0,2,13,0,7);g.fillStyle=STONE;g.fill();g.lineWidth=3.2;g.strokeStyle=INK;g.stroke();g.beginPath();g.arc(0,2,4,0,7);g.fillStyle=INK;g.fill();
+  if(active){g.fillStyle=s.col;for(var i=0;i<6;i++){var d=70+i*(8+s.pow*.16);g.beginPath();g.arc(Math.cos(a)*d,-Math.sin(a)*d,4.4-i*.45,0,7);g.fill();}}
+  g.restore();
+}
+function drawFlag(s){
+  if(s.hp<=0)return;var x=s.x-s.dir*(TW-8),y=GY-BH-TH-62,d=wind<0?-1:1,len=16+Math.abs(wind)*2.2,sag=(1-Math.abs(wind)/10)*16,w=Math.sin(t*(3+Math.abs(wind)*.8))*3;
+  g.beginPath();g.moveTo(x,y);g.quadraticCurveTo(x+d*len*.5,y+sag*.4-w,x+d*len,y+sag+9+w);g.quadraticCurveTo(x+d*len*.5,y+18+sag*.6+w,x,y+20);g.closePath();g.fillStyle=s.col;g.fill();g.strokeStyle=INK;g.lineWidth=2.6;g.stroke();
+}
+function cloud(c){g.save();g.translate(c.x,c.y);g.scale(c.s,c.s);g.beginPath();g.moveTo(-56,18);g.bezierCurveTo(-86,14,-74,-18,-46,-12);g.bezierCurveTo(-40,-42,4,-42,12,-18);g.bezierCurveTo(34,-34,62,-16,52,2);g.bezierCurveTo(76,4,70,20,52,18);g.closePath();g.fillStyle="#fffdf6";g.fill();g.lineWidth=2.4;g.strokeStyle="rgba(35,36,58,.45)";g.stroke();g.restore();}
+function bar(x,y,w,h,f,col){g.fillStyle="#fffdf6";g.fillRect(x,y,w,h);g.fillStyle=col;g.fillRect(x,y,w*clamp(f,0,1),h);ink(g,[[x,y],[x+w,y],[x+w,y+h],[x,y+h]],rng(Math.round(x+y)+3),true,2.8);}
+function health(s,left){
+  var x=left?70:W-70-250,al=left?"left":"right",tx=left?70:W-70;
+  text(s.name,tx,72,38,s.col,al);text(String(Math.ceil(s.hp)),left?x+250:x,72,32,INK,left?"right":"left");
+  bar(x,82,250,20,s.show/100,s.hp>35?s.col:(Math.sin(t*9)>0?s.col:"#e9a13b"));
+}
+function readout(s,active){
+  var x=s.x;g.globalAlpha=active?1:.75;
+  text("ANGLE",x-66,612,26,INK);text(s.ang+"°",x-62,658,48,active?s.col:INK);
+  text("POWER",x+66,612,26,INK);text(String(s.pow),x+66,658,48,active?s.col:INK);
+  bar(x-115,668,230,13,(s.pow-20)/80,s.col);g.globalAlpha=1;
+}
+function drawWind(){
+  text("WIND",W/2,64,28,INK);
+  if(!wind){text("calm",W/2,102,36,INK);return;}
+  var d=wind>0?1:-1,l=24+Math.abs(wind)*9,y=90;g.strokeStyle=INK;g.lineWidth=6;g.lineCap=g.lineJoin="round";
+  g.beginPath();g.moveTo(W/2-d*l/2,y);g.lineTo(W/2+d*l/2,y);g.moveTo(W/2+d*(l/2-15),y-12);g.lineTo(W/2+d*l/2,y);g.lineTo(W/2+d*(l/2-15),y+12);g.stroke();
+  text(String(Math.abs(wind)),W/2,136,36,INK);
+}
+function dots(tr,col,al){g.fillStyle=col;g.globalAlpha=al;for(var i=0;i<tr.length;i++)if(tr[i].y>-5){g.beginPath();g.arc(tr[i].x,tr[i].y,3.2,0,7);g.fill();}g.globalAlpha=1;}
+function card(x,y,w,h){g.fillStyle="rgba(35,36,58,.18)";g.fillRect(x+9,y+10,w,h);g.fillStyle="#fffdf6";g.fillRect(x,y,w,h);ink(g,[[x,y],[x+w,y],[x+w,y+h],[x,y+h]],rng(17),true,4);}
+function option(s,y,on,w){if(on){g.fillStyle=BLUE;g.fillRect(W/2-w/2,y-40,w,56);}text(s,W/2,y,40,on?"#fffdf6":INK);}
+function drawBall(){
+  if(ball.y<-8){g.fillStyle=INK;g.beginPath();g.moveTo(ball.x,40);g.lineTo(ball.x-13,62);g.lineTo(ball.x+13,62);g.fill();return;}
+  g.beginPath();g.arc(ball.x,ball.y,9,0,7);g.fillStyle=INK;g.fill();g.beginPath();g.arc(ball.x-3,ball.y-3,2.6,0,7);g.fillStyle="#fffdf6";g.fill();
+}
+function draw(){
+  var i,p,playing=state!=="title";
+  g.setTransform(S,0,0,S,0,0);
+  var sx=shake?rnd(-shake,shake)*.5:0,sy=shake?rnd(-shake,shake)*.5:0;
+  g.drawImage(bg,sx,sy,W,H);
+  for(i=0;i<3;i++)if(playing||i!==1)cloud(clouds[i]);
+  g.save();g.translate(sx,sy);
+  if(state==="aim"&&lastTrail)dots(lastTrail,BLUE,.3);
+  if(trail.length)dots(trail,sides[turn].col,.75);
+  for(i=0;i<2;i++){drawFlag(sides[i]);drawCannon(sides[i],(state==="aim"&&i===0)||(state==="cpu"&&i===1));}
+  if(ball)drawBall();
+  for(i=0;i<parts.length;i++){p=parts[i];g.globalAlpha=Math.min(1,p.life*2.5);g.fillStyle=p.c;if(p.k){g.save();g.translate(p.x,p.y);g.rotate(p.a);g.fillRect(-p.r,-p.r*.7,p.r*2,p.r*1.4);g.strokeStyle=INK;g.lineWidth=2;g.strokeRect(-p.r,-p.r*.7,p.r*2,p.r*1.4);g.restore();}else{g.beginPath();g.arc(p.x,p.y,p.r*(1.6-p.life/p.max*.6),0,7);g.fill();}}
+  g.globalAlpha=1;
+  if(flash&&flash.t<.45){var f=flash.t/.45,rr=rng(7),st=[],a;for(a=0;a<18;a++){var q=flash.r*(a%2?.55:1.05+rr()*.35)*(.5+f*.7);st.push([flash.x+Math.cos(a/18*6.283)*q,flash.y+Math.sin(a/18*6.283)*q]);}g.globalAlpha=1-f*f;poly(g,st);g.fillStyle="#f2a93b";g.fill();g.strokeStyle=INK;g.lineWidth=3.5;g.stroke();g.globalAlpha=1;}
+  g.restore();
+  if(playing){
+    health(sides[0],true);health(sides[1],false);drawWind();
+    readout(sides[0],turn===0&&state!=="over");readout(sides[1],turn===1&&state!=="over");
+    if(state==="aim"){if(shots<6){text("Up / Down: angle     Left / Right: power",W/2,640,28,INK);text("Press the center button to fire",W/2,676,28,INK);}}
+    if(msgT>0&&state!=="over"&&state!=="pause"){g.globalAlpha=Math.min(1,msgT*3);g.font="52px Brush, sans-serif";var mw=g.measureText(msg).width+56;g.fillStyle="#fffdf6";g.fillRect(W/2-mw/2,158,mw,70);ink(g,[[W/2-mw/2,158],[W/2+mw/2,158],[W/2+mw/2,228],[W/2-mw/2,228]],rng(31),true,3);text(msg,W/2,211,52,sides[turn].col);g.globalAlpha=1;}
+  }
+  if(state==="title"){
+    card(370,92,540,440);text("Castle",W/2,178,92,BLUE);text("Fire",W/2,262,92,RED);
+    option("Play",346,menu===0,400);option("CPU skill: "+DIFF[diff].name,412,menu===1,400);option("Sound: "+(sound?"On":"Off"),478,menu===2,400);
+    text("You have won "+wins[0]+", CPU has won "+wins[1],W/2,640,30,INK);
+  }else if(state==="pause"){
+    card(420,210,440,270);text("Paused",W/2,290,64,INK);option("Keep playing",364,pauseSel===0,340);option("Quit to title",432,pauseSel===1,340);
+  }else if(state==="over"){
+    card(380,200,520,270);text(winner===0?"You win!":"CPU wins!",W/2,296,88,winner===0?BLUE:RED);
+    text("You "+wins[0]+"   CPU "+wins[1],W/2,354,38,INK);
+    if(stateT>1)option("Play again",428,true,300);
+  }
+}
+
+/* ---------- loop and sizing ---------- */
+function setScale(s){S=s;cv.width=bg.width=W*S;cv.height=bg.height=H*S;paintStatic();}
+function fit(){var k=Math.min(window.innerWidth/W,window.innerHeight/H);cv.style.width=Math.round(W*k)+"px";cv.style.height=Math.round(H*k)+"px";}
+window.addEventListener("resize",fit);
+var lastT=0,slowT=0,nF=0;
+function frame(now){
+  requestAnimationFrame(frame);
+  var raw=(now-lastT)/1000;lastT=now;update(Math.min(.05,Math.max(0,raw)));draw();
+  // if the stick can't keep up at 1080p, drop to 720p once
+  if(S>1&&raw<.5){slowT+=raw;nF++;if(slowT>3){if(nF/slowT<38)setScale(1);slowT=0;nF=0;}}
+}
+load();newGame();state="title";fit();setScale(S);
+function begin(){cv.focus();requestAnimationFrame(function(n){lastT=n;frame(n);});}
+if(document.fonts&&document.fonts.load)document.fonts.load("40px Brush").then(begin,begin);else begin();
+})();
+</script>
+</body>
+</html>
