@@ -38,8 +38,10 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_DPAD_RIGHT: return "right";
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
-            case KeyEvent.KEYCODE_BUTTON_A:
-            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: return "ok";
+            case KeyEvent.KEYCODE_BUTTON_A: return "ok";
+            case KeyEvent.KEYCODE_MENU:
+            case KeyEvent.KEYCODE_BUTTON_Y:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: return "swap";
             default: return null;
         }
     }

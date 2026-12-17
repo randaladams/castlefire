@@ -4,6 +4,10 @@ A turn-based castle cannon game for Amazon Fire TV, built for the Fire TV Stick 
 Lob shots over the mountain, read the wind, and knock down the CPU's castle first.
 Castles break apart block by block and fall at 76% damage. A match is best 2 out of 3 games.
 
+- Earn coins by winning, by doing damage, and by shooting the bird, which drops straight down as a bomb.
+- Spend them on the trebuchet, cannon and rocket, a longer aiming pointer, and stronger walls. The CPU shops too.
+- Castles can stand at different heights, and the CPU's angle and power show only during its own shot.
+
 ![Aiming over the mountain](screenshot.png)
 
 ## Install on a Fire TV Stick
@@ -20,13 +24,19 @@ Castles break apart block by block and fall at 76% damage. A match is best 2 out
 | Up / Down | Angle (hold to move faster) |
 | Left / Right | Power (hold to move faster) |
 | Center button | Fire / select |
+| Menu or Play/Pause | Switch between weapons you own |
 | Back | Pause; on the title screen, exit |
 
-On a computer, open `index.html` and use the arrow keys, Enter and Escape.
+On a computer, open `index.html` and use the arrow keys, Enter, Escape, and W to switch weapon.
+
+## Test options
+
+Settings > Test options (also in the pause menu) sets any upgrade for you or the CPU, gives test coins, and
+controls the bird and castle heights. Test upgrades are kept apart from the ones you earn.
 
 ## Change the game
 
-Everything is in `app/game.html`. Gravity, wind, blast size and CPU skill are at the top of the script.
+Everything is in `app/game.html`. Weapons, prices, coins, wind, the bird and CPU skill are at the top of the script.
 Run `./build.sh` to rebuild `castlefire.apk` and `index.html`, and raise `versionCode` in
 `app/AndroidManifest.xml` for each new release.
 
