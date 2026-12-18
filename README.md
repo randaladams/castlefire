@@ -4,8 +4,10 @@ A turn-based castle cannon game for Amazon Fire TV, built for the Fire TV Stick 
 Lob shots over the mountain, read the wind, and knock down the CPU's castle first.
 Castles break apart block by block and fall at 76% damage. A match is best 2 out of 3 games.
 
-- Earn coins by winning, by doing damage, and by shooting the bird, which drops straight down as a bomb.
-- Spend them on the trebuchet, cannon and rocket, a longer aiming pointer, and stronger walls. The CPU shops too.
+- Earn coins by winning games and matches; the loser earns a little for damage done.
+- Spend them on the trebuchet, cannon and rocket (each shot costs coins), a longer aiming pointer, stronger walls,
+  a bigger castle, and repair kits that rebuild blocks during a game. The CPU shops too.
+- Hit the bird and it catches your shot, turns around, and drops it as a bomb when you press the button.
 - Castles can stand at different heights, and the CPU's angle and power show only during its own shot.
 
 ![Aiming over the mountain](screenshot.png)
@@ -23,8 +25,8 @@ Castles break apart block by block and fall at 76% damage. A match is best 2 out
 | --- | --- |
 | Up / Down | Angle (hold to move faster) |
 | Left / Right | Power (hold to move faster) |
-| Center button | Fire / select |
-| Menu or Play/Pause | Switch between weapons you own |
+| Center button | Fire, use a repair kit, drop the bird's bomb, select |
+| Menu or Play/Pause | Switch weapon, or pick a repair kit |
 | Back | Pause; on the title screen, exit |
 
 On a computer, open `index.html` and use the arrow keys, Enter, Escape, and W to switch weapon.
