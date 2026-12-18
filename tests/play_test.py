@@ -39,7 +39,7 @@ with sync_playwright() as p:
             pg.evaluate("for(let i=0;i<6;i++)TV._t.tick(1/60)")
     shot('title'); print(json.dumps(pg.evaluate(STATS),indent=0))
     # settings > test upgrades
-    keys('D','D','D','O'); assert pk()['state']=='settings'; shot('settings')
+    keys('D','D','D','D','O'); assert pk()['state']=='settings'; shot('settings')
     keys('D','O'); assert pk()['state']=='test'
     keys('D','R'); s=pk(); assert s['test'] and s['gear'][0]['w']==1 and s['use'][0]==1 and s['real']['gear'][0]['w']==0
     keys('R','R','R'); assert pk()['gear'][0]['w']==3
@@ -54,7 +54,7 @@ with sync_playwright() as p:
     keys('D','O'); assert pk()['gear']==[{'w':0,'p':0,'a':0,'c':0}]*2 and pk()['kits']==[0,0]
     keys('U','O','B'); assert pk()['state']=='settings'; keys('B'); assert pk()['state']=='title'
     # fully upgraded game, switching weapons, changing upgrades from pause
-    keys('U','U','U','O'); assert pk()['state']=='aim' and pk()['use'][0]==3 and pk()['full'][0]>90; pg.wait_for_timeout(200)
+    keys('U','U','U','U','O'); assert pk()['state']=='aim' and pk()['use'][0]==3 and pk()['full'][0]>90; pg.wait_for_timeout(200)
     for w in (0,1,2,3):
         for n in range(6):
             key('w')
@@ -69,13 +69,13 @@ with sync_playwright() as p:
         if pk()['state']=='aim': break
         pg.evaluate("TV._t.tick(1/60)")
     # bird: put it on the shot's path; it should catch the shot and wait for the button
-    pg.evaluate('''()=>{const T=TV._t,s=T.sides()[0],o=T.launch(s,s.ang,s.pow);let n=0;while(n++<60)T.step(o,1/120);T.setBird(o.x-170*0.5/1.15,o.y,1)}'''); shot('bird'); keys('O')
+    pg.evaluate('''()=>{const T=TV._t,s=T.sides()[0],o=T.launch(s,s.ang,s.pow);let n=0;while(n++<60)T.step(o,1/120);T.setBird(o.x+170*0.5/1.15,o.y,-1)}'''); shot('bird'); keys('O')
     for k in range(400):
         pg.evaluate("TV._t.tick(1/60)"); q=pk()
         if q['state']=='bird': break
     else: raise SystemExit('bird never caught it')
     for k in range(25): pg.evaluate("TV._t.tick(1/60)")
-    shot('carry'); assert pk()['bird']['carry'] and pk()['bird']['d']==-1
+    shot('carry'); assert pk()['bird']['carry'] and pk()['bird']['d']==1, 'bird should head for the CPU'
     keys('O'); q=pk(); assert q['state']=='fly' and q['ball']['kind']==4 and not q['bird']['carry']
     for k in range(20): pg.evaluate("TV._t.tick(1/60)")
     shot('bomb')
@@ -90,8 +90,8 @@ with sync_playwright() as p:
     keys('B','D','O','D','R','B','B'); s=play(tag='rocket'); print('test game',s['dmg'],s['earned'],'real coins',s['real']['coins']); assert s['real']['coins']==[0,0]
     # back to earned upgrades: whole campaign of matches with shopping
     pg.wait_for_timeout(1200); keys('O'); assert pk()['state']=='shop'; shot('shop_test'); keys('U','O'); keys('B','D','D','O'); assert pk()['state']=='title',pk()['state']
-    keys('D','D','D','O','D','O','O','B','B'); s=pk(); assert not s['test'] and s['gear'][0]['w']==0 and s['state']=='title'
-    keys('U','U','U','O')
+    keys('D','D','D','D','O','D','O','O','B','B'); s=pk(); assert not s['test'] and s['gear'][0]['w']==0 and s['state']=='title'
+    keys('U','U','U','U','O')
     for g in range(9):
         s=play(miss=[4,20,0][g%3],tag=f'g{g}' if g==1 else None); pg.wait_for_timeout(1100); shot(f'over_{g}'); c=s['coins'][:]
         keys('O'); s2=pk(); assert s2['state']=='shop'
@@ -102,4 +102,42 @@ with sync_playwright() as p:
         assert min(s3['coins'])>=0
         keys('B'); keys('O') if pk()['state']=='shop' else None
         assert pk()['state'] in('aim','cpu'),pk()['state']
+    # ---- two players: both human, even start, winner shops first then the loser
+    keys('B','D','D','O'); assert pk()['state']=='title',pk()['state']
+    real0=pk()['real']['coins']; print('single-player coins before two-player:',real0)
+    while pk()['menu']!=1: keys('D')
+    keys('O'); s=pk(); assert s['mode']=='two' and s['gear']==[{'w':0,'p':0,'a':0,'c':0}]*2 and s['coins']==[0,0], s
+    AIM2='''(t)=>{const T=TV._t,s=T.sides(),me=s[t],foe=s[1-t];let b=null;for(let a=48;a<=81;a+=3)for(let q=40;q<=100;q++){const o=T.launch(me,a,q);let r;while(!r){T.step(o,1/120);r=T.check(o)}if(r.type=='castle'&&r.s===foe){const d=Math.abs(o.x-foe.x);if(!b||d<b.d)b={a,q,d}}}return b||{a:60,q:75}}'''
+    games=0; snapped=0
+    for k in range(30000):
+        s=pk()
+        if s['state']=='aim':
+            t=s['turn']; a=pg.evaluate(AIM2,t); q=min(100,a['q']+(6 if s['shots']%3==t else 0))
+            if snapped<2 and t==1: pg.evaluate("for(let i=0;i<70;i++)TV._t.tick(1/60)"); shot(f'two_aim{snapped}'); snapped+=1
+            while pk()['angs'][t]!=a['a']: key('ArrowUp' if pk()['angs'][t]<a['a'] else 'ArrowDown')
+            while pk()['pows'][t]!=q: key('ArrowRight' if pk()['pows'][t]<q else 'ArrowLeft')
+            keys('O')
+        if s['state']=='bird': keys('O')
+        if s['state']=='over':
+            games+=1; w=s['score'].index(max(s['score'])) if s['match'] else None
+            print('two-player game',s['game'],'score',s['score'],'earned',s['earned'],'coins',s['coins'])
+            pg.wait_for_timeout(1200); shot(f'two_over{games}')
+            if s['match']:
+                keys('O'); q=pk(); assert q['state'] in('aim',) and q['gear']==[{'w':0,'p':0,'a':0,'c':0}]*2 and q['coins']==[0,0] and q['score']==[0,0], 'new match must start even'
+                break
+            keys('O'); q=pk(); first=q['shopper']; assert q['state']=='shop' and s['earned'][first]>=s['earned'][1-first], 'winner should shop first'
+            for it in range(5): keys('O')
+            if q['shopper']==first: pass
+            shot(f'two_shop{games}_a'); q=pk(); assert q['shopper']==first
+            while pk()['menu']>=0 and pk()['state']=='shop' and pk()['shopper']==first: keys('U','O') if True else None; break
+            q=pk(); assert q['state']=='shop' and q['shopper']==1-first, q
+            keys('D','O','D','O'); shot(f'two_shop{games}_b'); keys('U','U','U','O'); q=pk()
+            if q['state']=='shop': keys('U'); keys('O'); q=pk()
+            print('  bought:',q['gear'],q['kits'],'coins left',q['coins'])
+            assert q['state']=='aim'
+        pg.evaluate("for(let i=0;i<6;i++)TV._t.tick(1/60)")
+    real=pk()['real']['coins']; print('single-player coins after two-player:',real); assert real==real0
+    keys('B','D','D','O')
+    while pk()['menu']!=0: keys('U')
+    keys('O'); assert pk()['mode']=='cpu'
     g=pk()['gear']; pg.reload(); pg.wait_for_timeout(700); assert pk()['gear']==g; print('saved ok; errors',errs); b.close()

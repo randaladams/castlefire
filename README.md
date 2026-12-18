@@ -9,6 +9,8 @@ Castles break apart block by block and fall at 76% damage. A match is best 2 out
   a bigger castle, and repair kits that rebuild blocks during a game. The CPU shops too.
 - Hit the bird and it catches your shot, turns around, and drops it as a bomb when you press the button.
 - Castles can stand at different heights, and the CPU's angle and power show only during its own shot.
+- Two players: Blue and Red pass the remote. Every match starts even; between games the winner shops first, then the
+  loser. Each player's angle and power hide once their turn ends. Two-player coins never mix with single-player ones.
 
 ![Aiming over the mountain](screenshot.png)
 
