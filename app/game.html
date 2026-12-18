@@ -38,9 +38,9 @@ var BIRD={chance:.35,speed:75,brk:78,dig:72,size:.7};                           
 var LIMIT=76;             // a castle falls at this % damage
 var GAMES=2;              // games needed to win the match
 var DIFF=[                // CPU aim error: first shots, and how fast it learns
-  {name:"Easy",  err:16,  learn:0.90, min:7},
-  {name:"Normal",err:10,  learn:0.82, min:3.8},
-  {name:"Hard",  err:5.5, learn:0.75, min:1.8}
+  {name:"Easy",  err:8,   learn:0.85, min:3.6},
+  {name:"Normal",err:5,   learn:0.82, min:1.8},
+  {name:"Hard",  err:3,   learn:0.68, min:0.7}
 ];
 
 /* ---------- constants ---------- */
@@ -336,7 +336,7 @@ window.TV={
   clear:function(){held={};},
   sleep:function(){held={};if(state==="aim"||state==="cpu"||state==="fly"||state==="after"){prev=state;pauseSel=0;state="pause";}},
   peek:function(){return {state:state,turn:turn,wind:wind,round:round,dmg:sides.map(damage),score:score,game:gameNo,match:matchOver,coins:prof().coins,gear:prof().gear,use:sides.map(function(s){return s.use;}),test:testOn,real:book.real,opt:opt,hills:hills,bird:bird,ball:ball,earned:earned,bought:cpuBought,ang:sides[0].ang,pow:sides[0].pow,shots:shots,diff:diff,scale:S,wins:wins};},
-  _t:{W:WEAPONS,gear:gear,plan:plan,launch:launch,step:step,check:check,sides:function(){return sides;},newGame:newGame,cannonPos:cannonPos,breakBlocks:breakBlocks,damage:damage,drop:function(s){var n=0;while(s.moving&&n++<900)dropBlocks(s,1/60);},newWind:newWind,newBird:newBird,setBird:function(x,y){newBird();bird.x=x;bird.y0=bird.y=y;},set:function(o){if("diff" in o)diff=o.diff;if("round" in o)round=o.round;if("wind" in o)wind=o.wind;},tick:function(dt){update(dt);},draw:function(){draw();}}
+  _t:{W:WEAPONS,D:DIFF,gear:gear,plan:plan,launch:launch,step:step,check:check,sides:function(){return sides;},newGame:newGame,cannonPos:cannonPos,breakBlocks:breakBlocks,damage:damage,drop:function(s){var n=0;while(s.moving&&n++<900)dropBlocks(s,1/60);},newWind:newWind,newBird:newBird,setBird:function(x,y){newBird();bird.x=x;bird.y0=bird.y=y;},set:function(o){if("diff" in o)diff=o.diff;if("round" in o)round=o.round;if("wind" in o)wind=o.wind;},tick:function(dt){update(dt);},draw:function(){draw();}}
 };
 window.addEventListener("keydown",function(e){var k=MAP[e.keyCode];if(!k)return;e.preventDefault();if(!e.repeat)window.TV.key(k,1);});
 window.addEventListener("keyup",function(e){var k=MAP[e.keyCode];if(k)window.TV.key(k,0);});
